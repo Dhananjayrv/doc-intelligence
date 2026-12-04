@@ -1,0 +1,95 @@
+# Enterprise Document Intelligence / Advanced RAG Assistant
+#   cp .env.example .env   # set secrets!
+#   docker compose up -d --build
+# Services: postgres(+pgvector) · redis · minio(S3) · migrate (one-shot) · api · worker · web · caddy (TLS)
+name: doc-intelligence
+
+x-backend: &backend
+  build: { context: ./backend }
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+psycopg://${APP_DB_USER:-docintel_app}:${APP_DB_PASSWORD}@postgres:5432/${APP_DB_NAME:-docintel}
+    REDIS_URL: redis://redis:6379/0
+    EVENT_BACKEND: redis
+    JOB_BACKEND: external
+    STORAGE_BACKEND: local
+    STORAGE_LOCAL_ROOT: /var/storage
+    ENVIRONMENT: ${ENVIRONMENT:-prod}
+  restart: unless-stopped
+
+services:
+  postgres:
+    build:
+      context: ./deploy/postgres
+      dockerfile: Dockerfile
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD}
+      APP_DB_USER: ${APP_DB_USER:-docintel_app}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+      APP_DB_NAME: ${APP_DB_NAME:-docintel}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "100"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    <<: *backend
+    command: ["sh", "-c", "alembic upgrade head && python scripts/bootstrap_admin.py"]
+    restart: "no"
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *backend
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.jobs.worker"]
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  web:
+    build:
+      context: ./frontend
+      args: { BACKEND_URL: "http://api:8000" }
+    depends_on: [api]
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [web, api]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  caddy_data:
+  caddy_config:
