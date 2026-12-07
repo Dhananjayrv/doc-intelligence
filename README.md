@@ -20,28 +20,62 @@ A production-ready RAG (Retrieval-Augmented Generation) platform that lets organ
 
 ## Architecture
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           Enterprise Document Intelligence                   │
-├─────────────────────────────────────────────────────────────────────────────┤
-│  Frontend (Next.js 15)          │  Backend (FastAPI)                        │
-│  ┌───────────────────────────┐  │  ┌────────────────────────────────────┐  │
-│  │ Chat UI + Citations       │◀─┼──┤ /ask   /index   /documents         │  │
-│  │ Document Upload/Manage    │  │  │ Ingestion Pipeline                 │  │
-│  │ Admin Dashboard           │  │  │ Retrieval (Hybrid + Rerank)        │  │
-│  └───────────────────────────┘  │  │ Generation (Citations + Guardrails)│  │
-│                                 │  └──────────────┬─────────────────────┘  │
-└─────────────────────────────────┘                 │                        │
-                                                    ▼                        │
-┌─────────────────────────────────────────────────────────────────────────────┤
-│  PostgreSQL 16 + pgvector  │  Redis  │  MinIO/S3  │  LLM Providers         │
-│  ┌──────────────────────┐   │         │            │  OpenAI, Anthropic,   │
-│  │ Documents, Chunks,   │   │ Events  │  Original  │  Groq, Google, Ollama │
-│  │ Embeddings, RBAC     │   │ Rate    │  Files     │                       │
-│  │ Conversations,       │   │ Limit   │  Datasets  │                       │
-│  │ Citations, Audit     │   │ Queue   │            │                       │
-│  └──────────────────────┘   │ Jobs    │            │                       │
-└─────────────────────────────┴─────────┴────────────┴───────────────────────┘
+```mermaid
+graph TB
+    subgraph Frontend["🖥️ Frontend (Next.js 15)"]
+        ChatUI["💬 Chat UI + Citations"]
+        DocManage["📄 Document Upload/Manage"]
+        AdminDash["👨‍💼 Admin Dashboard"]
+    end
+
+    subgraph Backend["⚙️ Backend (FastAPI)"]
+        API["🔌 API Routes<br/>/ask · /index · /documents"]
+        Ingestion["📥 Ingestion Pipeline"]
+        Retrieval["🔍 Retrieval (Hybrid + Rerank)"]
+        Generation["🤖 Generation (Citations + Guardrails)"]
+    end
+
+    subgraph DataLayer["💾 Data Layer"]
+        Postgres[("PostgreSQL 16 + pgvector<br/>Documents, Chunks, Embeddings, RBAC,<br/>Conversations, Citations, Audit")]
+        Redis[("Redis<br/>Events · Rate Limit · Queue · Jobs")]
+        MinIO[("MinIO / S3<br/>Original Files · Datasets")]
+    end
+
+    subgraph LLMProviders["🧠 LLM Providers"]
+        OpenAI["OpenAI"]
+        Anthropic["Anthropic"]
+        Groq["Groq"]
+        Google["Google"]
+        Ollama["Ollama"]
+    end
+
+    ChatUI --> API
+    DocManage --> API
+    AdminDash --> API
+
+    API --> Ingestion
+    API --> Retrieval
+    API --> Generation
+
+    Ingestion --> Postgres
+    Ingestion --> MinIO
+    Retrieval --> Postgres
+    Generation --> Postgres
+
+    Retrieval -.-> Redis
+    Generation -.-> Redis
+
+    Generation --> LLMProviders
+
+    classDef frontend fill:#1e293b,stroke:#38bdf8,stroke-width:2px,color:#f8fafc;
+    classDef backend fill:#1e293b,stroke:#f97316,stroke-width:2px,color:#f8fafc;
+    classDef data fill:#1e293b,stroke:#22c55e,stroke-width:2px,color:#f8fafc;
+    classDef llm fill:#1e293b,stroke:#a855f7,stroke-width:2px,color:#f8fafc;
+
+    class ChatUI,DocManage,AdminDash frontend;
+    class API,Ingestion,Retrieval,Generation backend;
+    class Postgres,Redis,MinIO data;
+    class OpenAI,Anthropic,Groq,Google,Ollama llm;
 ```
 
 ---
@@ -83,9 +117,11 @@ docker compose up -d --build
 ```
 
 ### 3. Access
-- **Frontend**: http://localhost:3000
-- **API Docs**: http://localhost:8000/docs
-- **API Health**: http://localhost:8000/health
+| Service | URL |
+|---------|-----|
+| **Frontend** | http://localhost:3000 |
+| **API Docs** | http://localhost:8000/docs |
+| **API Health** | http://localhost:8000/health |
 
 ### 4. First Login
 - Register a new account at `/auth/register`
@@ -134,44 +170,61 @@ npm run dev                    # UI at :3000
 
 ## Project Structure
 
-```
-doc-intelligence/
-├── backend/                    # FastAPI application
-│   ├── app/
-│   │   ├── api/                # Routes, dependencies, middleware
-│   │   ├── config.py           # Pydantic settings
-│   │   ├── db/                 # SQLAlchemy, RLS session
-│   │   ├── ingestion/          # Loaders, parsers, chunkers, pipeline
-│   │   ├── llm/                # Provider abstraction (10+ providers)
-│   │   ├── models/             # SQLAlchemy models (15 tables)
-│   │   ├── rag/                # Engine, retrieval, embeddings, grounding
-│   │   ├── rbac/               # Permission catalogue, authorizer
-│   │   ├── jobs/               # PostgreSQL job queue
-│   │   └── utils/              # Logging, tokens, errors
-│   ├── alembic/                # Migrations: 0001_schema, 0002_rls
-│   ├── tests/                  # 50+ tests against real PostgreSQL+pgvector
-│   └── scripts/                # dev.py, seed_demo.py, bootstrap_admin.py
-├── frontend/                   # Next.js 15 App Router
-│   ├── src/
-│   │   ├── app/                # Pages (chat, documents, admin, settings)
-│   │   ├── components/         # Chat, Sources panel, Upload, Admin
-│   │   ├── lib/                # API client, auth, state (TanStack Query)
-│   │   └── hooks/              # Custom React hooks
-│   └── package.json
-├── deploy/                     # Deployment configs
-│   ├── docker-compose.yml
-│   ├── Caddyfile               # TLS termination
-│   └── postgres/10-init.sh     # DB init (app role, extensions)
-├── docs/                       # Documentation
-│   ├── ARCHITECTURE.md
-│   ├── API.md
-│   ├── DEPLOYMENT.md
-│   ├── RAG_EVALUATION.md
-│   └── SECURITY.md
-├── .github/workflows/ci.yml    # GitHub Actions CI
-├── .env.example
-├── LICENSE
-└── README.md
+```mermaid
+graph LR
+    subgraph Root["doc-intelligence/"]
+        Backend["backend/"]
+        Frontend["frontend/"]
+        Deploy["deploy/"]
+        Docs["docs/"]
+        GH[".github/workflows/ci.yml"]
+        EnvExample[".env.example"]
+        License["LICENSE"]
+        Readme["README.md"]
+    end
+
+    subgraph Backend["backend/"]
+        App["app/"]
+        Alembic["alembic/"]
+        Tests["tests/"]
+        Eval["eval/"]
+        Scripts["scripts/"]
+    end
+
+    subgraph App["app/"]
+        API["api/"]
+        Config["config.py"]
+        DB["db/"]
+        Ingestion["ingestion/"]
+        LLM["llm/"]
+        Models["models/"]
+        RAG["rag/"]
+        RBAC["rbac/"]
+        Jobs["jobs/"]
+        Utils["utils/"]
+    end
+
+    subgraph Frontend["frontend/"]
+        Src["src/"]
+        Package["package.json"]
+    end
+
+    subgraph Src["src/"]
+        AppDir["app/"]
+        Components["components/"]
+        Lib["lib/"]
+        Hooks["hooks/"]
+    end
+
+    classDef root fill:#0f172a,stroke:#38bdf8,stroke-width:2px,color:#f8fafc;
+    classDef backend fill:#1e293b,stroke:#f97316,stroke-width:2px,color:#f8fafc;
+    classDef frontend fill:#1e293b,stroke:#22c55e,stroke-width:2px,color:#f8fafc;
+    classDef deploy fill:#1e293b,stroke:#a855f7,stroke-width:2px,color:#f8fafc;
+
+    class Root root;
+    class Backend,App,API,Config,DB,Ingestion,LLM,Models,RAG,RBAC,Jobs,Utils,Alembic,Tests,Eval,Scripts backend;
+    class Frontend,Src,AppDir,Components,Lib,Hooks,Package frontend;
+    class Deploy,Docs,GH,EnvExample,License,Readme deploy;
 ```
 
 ---
